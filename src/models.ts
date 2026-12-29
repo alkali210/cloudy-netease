@@ -18,8 +18,27 @@ import { accountNow } from "./session.js";
 import { date, id, picture, route } from "./utils.js";
 
 function position(v?: string | number) {
-  const s = String(v).split("/")[0].trim();
-  return /^\d+$/.test(s) ? Number(s) : 0;
+  if (typeof v === "number") return Number.isSafeInteger(v) && v >= 0 ? v : 0;
+  if (!v) return 0;
+  const slash = v.indexOf("/");
+  const s = (slash >= 0 ? v.slice(0, slash) : v).trim();
+  if (!s) return 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 48 || c > 57) return 0;
+  }
+  return Number(s);
+}
+function hasExplicitMark(mark?: number | string) {
+  if (!mark) return false;
+  if (typeof mark === "number") {
+    return mark >= 0 && mark <= 9007199254740991
+      ? Math.floor(mark / 1048576) % 2 === 1
+      : !!(BigInt(mark) & 1048576n);
+  }
+  const n = Number(mark);
+  if (Number.isSafeInteger(n) && n >= 0) return Math.floor(n / 1048576) % 2 === 1;
+  return !!(BigInt(mark) & 1048576n);
 }
 const sid = (v?: string | number) => (v && v !== "0" ? String(v) : "");
 export function userInfo(u: ServiceUser) {
@@ -38,10 +57,11 @@ export function basic(a: ServiceArtist = {}) {
 function record(a: ServiceAlbum = {}) {
   const key = sid(a.id);
   return {
-    ...basic(a),
+    id: key,
+    name: a.name || "",
     tagArtist: a.tagArtist,
     imageUrl: picture(a.picUrl),
-    explicit: !!(BigInt(a.mark || 0) & 1048576n),
+    explicit: hasExplicitMark(a.mark),
     thread: key ? "R_AL_3_" + key : undefined,
   };
 }
@@ -92,17 +112,28 @@ export function toTrack(t: ServiceSong, privilege = t.privilege) {
   else if (unavailable && paid && (!p || p.st >= 0)) badges.push("preview");
   const a = t.al || t.album,
     origin = sid(t.originSongSimpleData?.songId);
-  const extra = {
-    fee: t.fee || undefined,
-    mark: t.mark || undefined,
-    albumMark: a?.mark || undefined,
-    privilege: p,
-  };
+  const hasExtra = !!(t.fee || t.mark || a?.mark || p);
+  const extra = hasExtra
+    ? {
+        fee: t.fee || undefined,
+        mark: t.mark || undefined,
+        albumMark: a?.mark || undefined,
+        privilege: p,
+      }
+    : undefined;
+  const rawArtists = t.ar || t.artists;
+  const artists = rawArtists ? new Array(rawArtists.length) : [];
+  if (rawArtists) {
+    for (let i = 0; i < rawArtists.length; i++) {
+      const ar = rawArtists[i];
+      artists[i] = { id: sid(ar?.id), name: ar?.name || "" };
+    }
+  }
 
   return {
     id: String(t.id),
     name: t.name || "",
-    artists: (t.ar || t.artists || []).map(basic),
+    artists,
     album: record(a),
     duration: t.dt ?? t.duration ?? 0,
     url: episodeId ? SITE + "/program?id=" + episodeId : SITE + "/song?id=" + t.id,
@@ -111,7 +142,7 @@ export function toTrack(t: ServiceSong, privilege = t.privilege) {
     description: t.description,
     source: "netease",
     thread: episodeId ? "A_DJ_1_" + episodeId : "R_SO_4_" + t.id,
-    explicit: !!(BigInt(t.mark || 0) & 1048576n),
+    explicit: hasExplicitMark(t.mark),
     unavailable,
     takenDown: (p && p.st < 0) || undefined,
     badges,
@@ -120,7 +151,7 @@ export function toTrack(t: ServiceSong, privilege = t.privilege) {
     aliases: t.alia,
     reason: t.reason,
     coverOf: origin ? `netease:${origin}` : undefined,
-    extra: Object.values(extra).some(Boolean) ? extra : undefined,
+    extra,
   };
 }
 

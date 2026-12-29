@@ -217,7 +217,7 @@ test("playlist overlaps bounded detail batches and keeps original metadata and r
     }
   });
   const { tracks } = await h.plugin.playlist({ id: "9" });
-  assert.ok(peak > 1 && peak <= 3, "peak concurrency: " + peak);
+  assert.ok(peak > 1 && peak <= 4, "peak concurrency: " + peak);
   assert.ok(finished.indexOf(801) < finished.indexOf(401));
   assert.deepEqual(
     tracks.map((t) => t.id),
@@ -276,7 +276,7 @@ test("logout stops all active playlist workers", async () => {
         };
       if (path === "/api/v3/song/detail") {
         if (++requests > 1) {
-          if (requests === 4) ready();
+          if (requests === 5) ready();
           await blocked;
         }
         return songDetails(params);
@@ -289,5 +289,60 @@ test("logout stops all active playlist workers", async () => {
   await h.plugin.signOut();
   resume();
   await rejected;
-  assert.equal(requests, 4);
+  assert.equal(requests, 5);
+});
+
+// playlistHead returns playlist metadata, all track IDs and the initial prefix in one round trip.
+test("playlistHead returns first tracks and full trackIds in one request", async () => {
+  const ids = Array.from({ length: 1200 }, (_, i) => i + 1);
+  const h = await harness(({ path, params }) => {
+    if (path === "/api/v6/playlist/detail") {
+      const n = Number(params.n);
+      return {
+        playlist: {
+          id: 9,
+          name: "长歌单",
+          trackCount: ids.length,
+          trackIds: ids.map((id) => ({ id })),
+          tracks: ids.slice(0, n).map((id) => song(id, { name: `Song ${id}` })),
+        },
+        privileges: ids.slice(0, n).map((id) => ({ id, st: 0, pl: 320000 })),
+      };
+    }
+    throw new Error("unexpected call: " + path);
+  });
+  const head = await h.plugin.cloudy.library.playlistHead({ id: "9", limit: 100 });
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].params.n, "100");
+  assert.equal(head.name, "长歌单");
+  assert.equal(head.trackCount, 1200);
+  assert.equal(head.tracks.length, 100);
+  assert.equal(head.tracks[0].id, "1");
+  assert.equal(head.tracks[99].id, "100");
+  assert.equal(head.trackIds.length, 1200);
+  assert.equal(head.trackIds[1199], "1200");
+});
+
+// details overlaps bounded batches while preserving exact caller order.
+test("details overlaps bounded batches and preserves input order", async () => {
+  const ids = Array.from({ length: 1600 }, (_, i) => String(i + 1));
+  let active = 0,
+    peak = 0;
+  const h = await harness(async ({ path, params }) => {
+    if (path === "/api/v3/song/detail") {
+      const batch = songDetails(params);
+      peak = Math.max(peak, ++active);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (batch.privileges[0].id === 401)
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      active--;
+      return batch;
+    }
+  });
+  const tracks = await h.plugin.cloudy.library.details({ ids });
+  assert.ok(peak > 1 && peak <= 4, "peak concurrency: " + peak);
+  assert.deepEqual(
+    tracks.map((t) => t.id),
+    ids,
+  );
 });

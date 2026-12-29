@@ -78,13 +78,21 @@ export function transient(error: unknown) {
 }
 
 export function id(value: unknown) {
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value <= 0)
+      throw fail("unavailable", tr("Invalid NetEase ID"));
+    return String(value);
+  }
   const text = String(value);
-  if (
-    !/^[1-9]\d*$/.test(text) ||
-    (typeof value === "number" && !Number.isSafeInteger(value)) ||
-    text.length > 19 ||
-    (text.length === 19 && text > "9223372036854775807")
-  ) {
+  const len = text.length;
+  if (len === 0 || len > 19) throw fail("unavailable", tr("Invalid NetEase ID"));
+  const c0 = text.charCodeAt(0);
+  if (c0 < 49 || c0 > 57) throw fail("unavailable", tr("Invalid NetEase ID"));
+  for (let i = 1; i < len; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 48 || c > 57) throw fail("unavailable", tr("Invalid NetEase ID"));
+  }
+  if (len === 19 && text > "9223372036854775807") {
     throw fail("unavailable", tr("Invalid NetEase ID"));
   }
   return text;
@@ -96,14 +104,33 @@ export function offsetOf(value = 0) {
 }
 
 export function https(value = "") {
-  return String(value || "").replace(/^http:\/\//, "https://");
+  const s = String(value || "");
+  return s.startsWith("http://") ? "https://" + s.slice(7) : s;
 }
 
 // Pictures on the image CDN come at the size MyGo Music shows them: it fills in
 // {size} (0.1.20 and later) for each place, instead of fetching and decoding a
 // cover thousands of pixels across for a 40-pixel row.
 export function picture(value = "") {
+  if (!value) return "";
   const url = https(value);
+  if (url.startsWith("https://")) {
+    const slash = url.indexOf("/", 8);
+    if (slash > 8) {
+      const authority = url.slice(8, slash);
+      if (
+        authority.indexOf("@") < 0 &&
+        url.indexOf("?", slash) < 0 &&
+        url.indexOf("#", slash) < 0
+      ) {
+        const colon = authority.indexOf(":");
+        const host = (colon >= 0 ? authority.slice(0, colon) : authority).toLowerCase();
+        if (host === "music.126.net" || host.endsWith(".music.126.net")) {
+          return url + "?param={size}y{size}";
+        }
+      }
+    }
+  }
   let parsed;
   try {
     parsed = new URL(url);

@@ -183,11 +183,47 @@ export async function eapi<T = object>(
 
 // These two replies carry IDs in object fields. The models convert safe IDs
 // to strings themselves. Quote only long integers before JSON.parse can round
-// them. Match a whole field name to leave numbers inside strings alone.
+// them. Prefer the host's native byte-level scanner when available, falling
+// back to a targeted JS pass in older hosts and Node tests.
 function parseSongData(text: string): unknown {
-  return JSON.parse(
-    text.replace(/("(?:\w|\\u[\da-fA-F]{4})+"\s*:\s*)(-?\d{16,})(\s*[,}])/g, '$1"$2"$3'),
+  const nativeParse = (host as unknown as { parseJSON?: (s: string) => unknown }).parseJSON;
+  if (typeof nativeParse === "function") return nativeParse(text);
+  const quoted = text.replace(
+    /(:\s*)(-?\d{16,})(\s*[,}])/g,
+    (full, pre: string, num: string, post: string, offset: number, src: string) => {
+      let i = offset - 1;
+      while (i >= 0 && src.charCodeAt(i) <= 32) i--;
+      if (i < 1 || src.charCodeAt(i) !== 34) return full;
+      let bs = 0;
+      for (let k = i - 1; k >= 0 && src.charCodeAt(k) === 92; k--) bs++;
+      if (bs & 1) return full;
+      let j = i - 1;
+      while (j >= 0) {
+        const c = src.charCodeAt(j);
+        if (c === 34) break;
+        if (
+          (c >= 48 && c <= 57) ||
+          (c >= 65 && c <= 90) ||
+          (c >= 97 && c <= 122) ||
+          c === 95 ||
+          c === 92
+        ) {
+          j--;
+          continue;
+        }
+        return full;
+      }
+      if (j < 0 || j === i - 1) return full;
+      bs = 0;
+      for (let k = j - 1; k >= 0 && src.charCodeAt(k) === 92; k--) bs++;
+      if (bs & 1) return full;
+      let b = j - 1;
+      while (b >= 0 && src.charCodeAt(b) <= 32) b--;
+      if (b < 0 || (src.charCodeAt(b) !== 123 && src.charCodeAt(b) !== 44)) return full;
+      return pre + '"' + num + '"' + post;
+    },
   );
+  return JSON.parse(quoted);
 }
 
 // Tokenize strings as a unit so digits inside escaped lyrics or embedded JSON are untouched.

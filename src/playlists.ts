@@ -3,7 +3,7 @@
 
 import { eapi, web, weapi } from "./api.js";
 
-import { toPlaylist, trackIdentity } from "./models.js";
+import { toPlaylist, toTrack, trackIdentity } from "./models.js";
 import type { Privilege, ServicePlaylist } from "./service-types.js";
 import { requireAccount, session } from "./session.js";
 import { playlistTracks } from "./tracks.js";
@@ -39,23 +39,52 @@ export async function playlists() {
     .map(toPlaylist);
 }
 
-export async function playlistRaw(pid: string) {
+export async function playlistRaw(pid: string, limit = 10000) {
   const generation = session.epoch,
     target = id(pid);
   const result = await web<{ playlist?: ServicePlaylist; privileges?: Privilege[] }>(
     "/api/v6/playlist/detail",
     {
       id: target,
-      n: 10000,
+      n: limit,
     },
   );
   if (generation !== session.epoch) throw new Error(tr("The account changed. Reload this page."));
   if (String(result.playlist?.id) !== target)
     throw fail("unavailable", tr("This playlist is missing or private"));
-  const privileges = new Map(result.privileges?.map((p) => [String(p.id), p]));
-  for (const t of result.playlist!.tracks || [])
+  const privileges = new Map<string, Privilege>();
+  const privList = result.privileges;
+  if (privList) {
+    for (let i = 0; i < privList.length; i++) {
+      const pr = privList[i];
+      privileges.set(String(pr.id), pr);
+    }
+  }
+  const rawTracks = result.playlist!.tracks || [];
+  for (let i = 0; i < rawTracks.length; i++) {
+    const t = rawTracks[i];
     t.privilege = privileges.get(String(t.id)) || t.privilege;
+  }
   return result.playlist!;
+}
+
+export async function playlistHead(pid: string, limit = 100) {
+  const generation = session.epoch;
+  const n = Math.max(0, Math.min(Number.isFinite(limit) ? Math.trunc(limit) : 100, 1000));
+  const p = await playlistRaw(pid, n);
+  if (generation !== session.epoch) throw new Error(tr("The account changed. Reload this page."));
+  const raw = p.tracks || [];
+  const rawByID = new Map<string, (typeof raw)[number]>();
+  for (let i = 0; i < raw.length; i++) rawByID.set(String(raw[i].id), raw[i]);
+  const allIds = (p.trackIds?.length ? p.trackIds : raw).slice(0, 10000).map((t) => String(t.id));
+  const tracks = [];
+  const headCount = Math.min(n, allIds.length);
+  for (let i = 0; i < headCount; i++) {
+    const song = rawByID.get(allIds[i]);
+    if (!song) break;
+    tracks.push(toTrack(song));
+  }
+  return { ...toPlaylist({ ...p, tracks: undefined }), tracks, trackIds: allIds };
 }
 
 export async function editablePlaylist(pid: string) {

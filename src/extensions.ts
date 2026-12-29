@@ -12,7 +12,7 @@ import { stream, cloudLyrics } from "./playback.js";
 import { requireAccount, resetSession, save, session } from "./session.js";
 import { daily, pickedForYou } from "./discovery.js";
 import { toAlbum, toPlaylist, toTrack, toShow, toComment, basic } from "./models.js";
-import { userPlaylists, playlistEdit, writeSongs } from "./playlists.js";
+import { userPlaylists, playlistEdit, playlistHead, writeSongs } from "./playlists.js";
 import { artistAlbums, allFollowedArtists } from "./catalog.js";
 import { show } from "./podcasts.js";
 import { details, hydrate } from "./tracks.js";
@@ -281,6 +281,7 @@ const library = {
     return { made: ps.filter((p) => !p.saved), saved: ps.filter((p) => p.saved) };
   },
   summary: ({ id }: ByID) => summary(id),
+  playlistHead: ({ id, limit }: ByID & { limit?: number }) => playlistHead(id, limit),
   async moveTracks(args: IDs & { playlist: string; before: string }) {
     const { playlist, ids, before } = args;
     return playlistEdit(async () => {

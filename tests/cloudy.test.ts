@@ -22,6 +22,7 @@ test("fixture inventory matches every callable in the built module", async () =>
   // Upload and multiTogether are exercised in p7.test.ts and multi_together.test.ts.
   const extraCalls = [
     "cloudy.cloud.upload",
+    "cloudy.library.playlistHead",
     "cloudy.multiTogether.create",
     "cloudy.multiTogether.friends",
     "cloudy.multiTogether.heartbeat",
