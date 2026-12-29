@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { eapi, web, weapi } from "./api.js";
+import { optionalID } from "./call.js";
 
 import { toPlaylist, toTrack, trackIdentity } from "./models.js";
 import type { Privilege, ServicePlaylist } from "./service-types.js";
 import { requireAccount, session } from "./session.js";
-import { playlistTracks } from "./tracks.js";
+import { playlistTracks, privilegeMap } from "./tracks.js";
 import type { ByID, ID, Named, Toggle, TrackIDs } from "./types.js";
 import { check, fail, id, offsetOf, refused, signalOf, tr } from "./utils.js";
 
@@ -52,14 +53,7 @@ export async function playlistRaw(pid: string, limit = 10000) {
   if (generation !== session.epoch) throw new Error(tr("The account changed. Reload this page."));
   if (String(result.playlist?.id) !== target)
     throw fail("unavailable", tr("This playlist is missing or private"));
-  const privileges = new Map<string, Privilege>();
-  const privList = result.privileges;
-  if (privList) {
-    for (let i = 0; i < privList.length; i++) {
-      const pr = privList[i];
-      privileges.set(String(pr.id), pr);
-    }
-  }
+  const privileges = privilegeMap(result.privileges);
   const rawTracks = result.playlist!.tracks || [];
   for (let i = 0; i < rawTracks.length; i++) {
     const t = rawTracks[i];
@@ -75,8 +69,17 @@ export async function playlistHead(pid: string, limit = 100) {
   if (generation !== session.epoch) throw new Error(tr("The account changed. Reload this page."));
   const raw = p.tracks || [];
   const rawByID = new Map<string, (typeof raw)[number]>();
-  for (let i = 0; i < raw.length; i++) rawByID.set(String(raw[i].id), raw[i]);
-  const allIds = (p.trackIds?.length ? p.trackIds : raw).slice(0, 10000).map((t) => String(t.id));
+  for (let i = 0; i < raw.length; i++) {
+    const clean = optionalID(raw[i]?.id);
+    if (clean) rawByID.set(clean, raw[i]);
+  }
+  const sourceIds = p.trackIds?.length ? p.trackIds : raw;
+  const cap = Math.min(sourceIds.length, 10000);
+  const allIds: string[] = [];
+  for (let i = 0; i < cap; i++) {
+    const clean = optionalID(sourceIds[i]?.id);
+    if (clean) allIds.push(clean);
+  }
   const tracks = [];
   const headCount = Math.min(n, allIds.length);
   for (let i = 0; i < headCount; i++) {

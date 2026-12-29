@@ -162,6 +162,7 @@ export interface Host {
     until: string[];
     userAgent: string;
   }): Promise<{ cookie: string }>;
+  parseJSON?(text: string): unknown;
 }
 declare global {
   const host: Host;

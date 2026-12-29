@@ -45,6 +45,7 @@ interface HarnessOptions {
   fastLogin?: boolean;
   live?: boolean;
   upload?: Host["upload"];
+  parseJSON?: Host["parseJSON"];
   fastUploadRetry?: boolean;
 }
 class TestStorage extends Map<string, unknown> {
@@ -63,6 +64,7 @@ export async function harness(
     fastLogin = false,
     live = false,
     upload,
+    parseJSON,
     fastUploadRetry = false,
   }: HarnessOptions = {},
 ) {
@@ -76,6 +78,7 @@ export async function harness(
   const randoms: number[] = [];
   const host = {
     upload,
+    ...(parseJSON ? { parseJSON } : {}),
     random: () => {
       const value = Math.random();
       randoms.push(value);

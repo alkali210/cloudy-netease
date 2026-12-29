@@ -12,6 +12,52 @@ import { id, tr } from "./utils.js";
 const batchSize = 400;
 const detailWorkers = 4;
 
+export function privilegeMap(privList?: Privilege[]) {
+  const privileges = new Map<string, Privilege>();
+  if (privList) {
+    for (let i = 0; i < privList.length; i++) {
+      const p = privList[i];
+      privileges.set(String(p.id), p);
+    }
+  }
+  return privileges;
+}
+
+// Run the first batch serially so an immediate logout or error does not
+// schedule extra requests, then run the rest across bounded workers.
+async function runDetailBatches(
+  totalBatches: number,
+  generation: number,
+  run: (index: number) => Promise<void>,
+) {
+  if (totalBatches <= 0) return;
+  let next = 0;
+  let failed = false;
+  async function step() {
+    if (failed) return;
+    if (generation !== session.epoch) throw new Error(tr("The account changed. Reload this page."));
+    const index = next++;
+    if (index >= totalBatches) return;
+    try {
+      await run(index);
+    } catch (e) {
+      failed = true;
+      throw e;
+    }
+  }
+  await step();
+  if (next < totalBatches && !failed) {
+    const count = Math.min(detailWorkers, totalBatches - next);
+    const workers = new Array<Promise<void>>(count);
+    for (let i = 0; i < count; i++) {
+      workers[i] = (async () => {
+        while (!failed && next < totalBatches) await step();
+      })();
+    }
+    await Promise.all(workers);
+  }
+}
+
 async function detailBatch(batch: string[], partial: boolean, generation: number) {
   const parts = new Array<string>(batch.length);
   for (let i = 0; i < batch.length; i++) parts[i] = '{"id":' + batch[i] + "}";
@@ -23,14 +69,7 @@ async function detailBatch(batch: string[], partial: boolean, generation: number
     return null;
   });
   if (generation !== session.epoch) throw new Error(tr("The account changed. Reload this page."));
-  const privileges = new Map<string, Privilege>();
-  const privList = result?.privileges;
-  if (privList) {
-    for (let i = 0; i < privList.length; i++) {
-      const p = privList[i];
-      privileges.set(String(p.id), p);
-    }
-  }
+  const privileges = privilegeMap(result?.privileges);
   const songs = new Map<string, ServiceSong>();
   const songList = result?.songs;
   if (songList) {
@@ -54,25 +93,9 @@ export async function details(ids: ID[], partial = false) {
     batches.push(normalized.slice(i, i + batchSize));
   }
   const results = new Array<Map<string, ServiceSong>>(batches.length);
-  let next = 0;
-  async function readNext() {
-    if (generation !== session.epoch) throw new Error(tr("The account changed. Reload this page."));
-    const index = next++;
-    if (index >= batches.length) return;
+  await runDetailBatches(batches.length, generation, async (index) => {
     results[index] = await detailBatch(batches[index], partial, generation);
-  }
-  // Keep the first batch serial so an immediate logout does not schedule extra requests.
-  await readNext();
-  if (next < batches.length) {
-    const count = Math.min(detailWorkers, batches.length - next);
-    const workers = new Array<Promise<void>>(count);
-    for (let i = 0; i < count; i++) {
-      workers[i] = (async () => {
-        while (next < batches.length) await readNext();
-      })();
-    }
-    await Promise.all(workers);
-  }
+  });
   const out = [];
   for (let b = 0; b < batches.length; b++) {
     const batch = batches[b];
@@ -100,11 +123,10 @@ export async function playlistTracks(ids: string[], raw: ServiceSong[], generati
     const clean = optionalID(k);
     if (clean) unique.push(clean);
   }
-  let next = 0;
-  async function readBatch() {
-    if (generation !== session.epoch) throw new Error(tr("The account changed. Reload this page."));
-    const batch = unique.slice(next, next + batchSize);
-    next += batchSize;
+  const batchCount = Math.ceil(unique.length / batchSize);
+  await runDetailBatches(batchCount, generation, async (index) => {
+    const start = index * batchSize;
+    const batch = unique.slice(start, start + batchSize);
     const found = await detailBatch(batch, true, generation);
     for (let i = 0; i < batch.length; i++) {
       const key = batch[i];
@@ -114,20 +136,7 @@ export async function playlistTracks(ids: string[], raw: ServiceSong[], generati
       if (!original) songs.set(key, detail);
       else if (detail.privilege) original.privilege = detail.privilege;
     }
-  }
-  // A logout during the first batch should stop there. After that, overlap
-  // the network waits without sending all 25 requests at once.
-  if (unique.length) await readBatch();
-  if (next < unique.length) {
-    const count = Math.min(detailWorkers, Math.ceil((unique.length - next) / batchSize));
-    const workers = new Array<Promise<void>>(count);
-    for (let i = 0; i < count; i++) {
-      workers[i] = (async () => {
-        while (next < unique.length) await readBatch();
-      })();
-    }
-    await Promise.all(workers);
-  }
+  });
   const out = [];
   for (let i = 0; i < ids.length; i++) {
     const song = songs.get(ids[i]);

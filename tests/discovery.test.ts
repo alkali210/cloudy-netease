@@ -346,3 +346,97 @@ test("details overlaps bounded batches and preserves input order", async () => {
     ids,
   );
 });
+
+// playlistHead drops malformed track IDs so batched library.details calls never fail a whole chunk.
+test("playlistHead filters invalid trackIds before returning", async () => {
+  const h = await harness(({ path }) => {
+    if (path === "/api/v6/playlist/detail") {
+      return {
+        playlist: {
+          id: 9,
+          name: "异常列表",
+          trackCount: 4,
+          trackIds: [{ id: 1 }, { id: 0 }, { id: "bad" }, { id: 2 }],
+          tracks: [song(1, { name: "One" }), song(2, { name: "Two" })],
+        },
+        privileges: [
+          { id: 1, st: 0, pl: 320000 },
+          { id: 2, st: 0, pl: 320000 },
+        ],
+      };
+    }
+    throw new Error("unexpected call: " + path);
+  });
+  const head = await h.plugin.cloudy.library.playlistHead({ id: "9", limit: 10 });
+  assert.deepEqual(head.trackIds, ["1", "2"]);
+  assert.deepEqual(
+    head.tracks.map((t) => t.id),
+    ["1", "2"],
+  );
+});
+
+// details stops scheduling remaining batches once one batch fails.
+test("details stops scheduling further batches after a failure", async () => {
+  const ids = Array.from({ length: 4000 }, (_, i) => String(i + 1));
+  let calls = 0;
+  const h = await harness(async ({ path, params }) => {
+    if (path === "/api/v3/song/detail") {
+      const n = ++calls;
+      if (n === 2) {
+        return new Response("upstream error", { status: 500 });
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      return songDetails(params);
+    }
+  });
+  await assert.rejects(h.plugin.cloudy.library.details({ ids }));
+  // Batch 1 ran serially; workers only launched up to 4 concurrent follow-ups and stopped.
+  assert.ok(calls <= 5, "expected early stop, got calls=" + calls);
+});
+
+// parseSongData prefers host.parseJSON when provided and picture() fast path normalizes CDN URLs.
+test("playlistHead uses host.parseJSON and picture fast path preserves CDN sizing rules", async () => {
+  let parseCalls = 0;
+  const h = await harness(
+    ({ path }) => {
+      if (path === "/api/v6/playlist/detail") {
+        return {
+          playlist: {
+            id: 9,
+            name: "测试",
+            coverImgUrl: "http://p1.music.126.net/abc/cover.jpg",
+            trackCount: 3,
+            trackIds: [{ id: 1 }, { id: 2 }, { id: 3 }],
+            tracks: [
+              song(1, { al: { id: 10, name: "A", picUrl: "http://p2.music.126.net/x.jpg" } }),
+              song(2, {
+                al: { id: 11, name: "B", picUrl: "https://p2.music.126.net/y.jpg?param=90y90&k=1" },
+              }),
+              song(3, { al: { id: 12, name: "C", picUrl: "https://example.com/z.jpg" } }),
+            ],
+          },
+          privileges: [
+            { id: 1, st: 0, pl: 320000 },
+            { id: 2, st: 0, pl: 320000 },
+            { id: 3, st: 0, pl: 320000 },
+          ],
+        };
+      }
+    },
+    {
+      parseJSON: (raw: string) => {
+        parseCalls++;
+        return JSON.parse(raw);
+      },
+    },
+  );
+  const head = await h.plugin.cloudy.library.playlistHead({ id: "9", limit: 10 });
+  assert.equal(parseCalls, 1);
+  assert.equal(head.imageUrl, "https://p1.music.126.net/abc/cover.jpg?param={size}y{size}");
+  assert.equal(head.tracks[0].album.imageUrl, "https://p2.music.126.net/x.jpg?param={size}y{size}");
+  assert.equal(
+    head.tracks[1].album.imageUrl,
+    "https://p2.music.126.net/y.jpg?k=1&param={size}y{size}",
+  );
+  assert.equal(head.tracks[2].album.imageUrl, "https://example.com/z.jpg");
+});

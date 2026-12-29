@@ -181,45 +181,57 @@ export async function eapi<T = object>(
   return check(result, path, allowed);
 }
 
+const CHAR_SPACE = 32;
+const CHAR_QUOTE = 34;
+const CHAR_COMMA = 44;
+const CHAR_BACKSLASH = 92;
+const CHAR_LBRACE = 123;
+
+function hasOddPrecedingBackslashes(src: string, index: number): boolean {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && src.charCodeAt(i) === CHAR_BACKSLASH; i--) count++;
+  return (count & 1) === 1;
+}
+
+function isObjectFieldKeyBeforeColon(src: string, colonOffset: number): boolean {
+  let closeQuote = colonOffset - 1;
+  while (closeQuote >= 0 && src.charCodeAt(closeQuote) <= CHAR_SPACE) closeQuote--;
+  if (closeQuote < 1 || src.charCodeAt(closeQuote) !== CHAR_QUOTE) return false;
+  if (hasOddPrecedingBackslashes(src, closeQuote)) return false;
+
+  let openQuote = closeQuote - 1;
+  while (openQuote >= 0) {
+    const c = src.charCodeAt(openQuote);
+    if (c === CHAR_QUOTE) break;
+    const isWordOrEscape =
+      (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      c === 95 ||
+      c === CHAR_BACKSLASH;
+    if (!isWordOrEscape) return false;
+    openQuote--;
+  }
+  if (openQuote < 0 || openQuote === closeQuote - 1) return false;
+  if (hasOddPrecedingBackslashes(src, openQuote)) return false;
+
+  let beforeKey = openQuote - 1;
+  while (beforeKey >= 0 && src.charCodeAt(beforeKey) <= CHAR_SPACE) beforeKey--;
+  if (beforeKey < 0) return false;
+  const delim = src.charCodeAt(beforeKey);
+  return delim === CHAR_LBRACE || delim === CHAR_COMMA;
+}
+
 // These two replies carry IDs in object fields. The models convert safe IDs
 // to strings themselves. Quote only long integers before JSON.parse can round
 // them. Prefer the host's native byte-level scanner when available, falling
 // back to a targeted JS pass in older hosts and Node tests.
 function parseSongData(text: string): unknown {
-  const nativeParse = (host as unknown as { parseJSON?: (s: string) => unknown }).parseJSON;
-  if (typeof nativeParse === "function") return nativeParse(text);
+  if (typeof host.parseJSON === "function") return host.parseJSON(text);
   const quoted = text.replace(
     /(:\s*)(-?\d{16,})(\s*[,}])/g,
     (full, pre: string, num: string, post: string, offset: number, src: string) => {
-      let i = offset - 1;
-      while (i >= 0 && src.charCodeAt(i) <= 32) i--;
-      if (i < 1 || src.charCodeAt(i) !== 34) return full;
-      let bs = 0;
-      for (let k = i - 1; k >= 0 && src.charCodeAt(k) === 92; k--) bs++;
-      if (bs & 1) return full;
-      let j = i - 1;
-      while (j >= 0) {
-        const c = src.charCodeAt(j);
-        if (c === 34) break;
-        if (
-          (c >= 48 && c <= 57) ||
-          (c >= 65 && c <= 90) ||
-          (c >= 97 && c <= 122) ||
-          c === 95 ||
-          c === 92
-        ) {
-          j--;
-          continue;
-        }
-        return full;
-      }
-      if (j < 0 || j === i - 1) return full;
-      bs = 0;
-      for (let k = j - 1; k >= 0 && src.charCodeAt(k) === 92; k--) bs++;
-      if (bs & 1) return full;
-      let b = j - 1;
-      while (b >= 0 && src.charCodeAt(b) <= 32) b--;
-      if (b < 0 || (src.charCodeAt(b) !== 123 && src.charCodeAt(b) !== 44)) return full;
+      if (!isObjectFieldKeyBeforeColon(src, offset)) return full;
       return pre + '"' + num + '"' + post;
     },
   );
